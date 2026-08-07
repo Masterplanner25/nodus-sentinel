@@ -1,0 +1,26 @@
+// Dynamic task graph: remediation tasks are wired at runtime from the list of
+// critical alerts — one restart task per host, fanned in to a final verify task.
+import "lib/audit" as audit
+
+// LANGUAGE BUG WORKAROUND: `let host = ...` inside a for-loop does not create
+// a fresh binding per iteration — closures created in the loop all capture the
+// final value. A factory function forces a distinct binding per task.
+fn make_restart(host) {
+    return fn() { return "restart:\(host)" }
+}
+
+export fn run_remediation(critical_alerts) {
+    let prep = task(fn() { return "preflight-complete" }, nil)
+    let tasks = [prep]
+    let fixes = []
+    for a in critical_alerts {
+        let t = task(make_restart(a["host"]), prep)
+        list_push(tasks, t)
+        list_push(fixes, t)
+    }
+    let opts = {"deps": fixes}
+    let verify = task(fn() { return "verified \(len(fixes)) hosts healthy" }, opts)
+    list_push(tasks, verify)
+    audit.log("remediate.graph", "tasks=\(len(tasks))")
+    return run_graph(tasks)
+}

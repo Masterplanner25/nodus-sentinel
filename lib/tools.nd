@@ -1,0 +1,48 @@
+// Sentinel tool registry — all agent-callable capability lives behind std:tool.
+import "std:strings" as strings
+import "std:memory" as mem
+import "std:tool" as tool
+
+fn classify_handler(args) {
+    let msg = strings.lower(args["message"])
+    if (strings.contains(msg, "outage") || strings.contains(msg, "unreachable")) { return "critical" }
+    if (strings.contains(msg, "error") || strings.contains(msg, "failed")) { return "high" }
+    if (strings.contains(msg, "degraded") || strings.contains(msg, "slow")) { return "medium" }
+    return "info"
+}
+
+// Simulated flaky enrichment service: the first 2 calls in a process fail.
+fn geo_handler(args) {
+    let calls = mem.get("sentinel.geo_calls")
+    if (calls == nil) { calls = 0i }
+    mem.put("sentinel.geo_calls", calls + 1i)
+    if (calls < 2i) { throw "geo service timeout (simulated transient failure #\(calls + 1i))" }
+    let host = args["host"]
+    if (strings.contains(host, "eu-")) { return "eu-west" }
+    if (strings.contains(host, "ap-")) { return "ap-south" }
+    return "us-east"
+}
+
+// Simulated hard-down pager gateway: every call fails. Used to trip the circuit breaker.
+fn notify_handler(args) {
+    throw "pager gateway: connection refused"
+}
+
+// Annotation-based retry around the flaky geo tool (lowered to retry_call at compile time).
+@retry(max_attempts: 4i, backoff_ms: 5i)
+fn geo_retry_inner(args) {
+    return tool.invoke("sentinel.geo", args)
+}
+
+export fn enrich_geo(args) {
+    return geo_retry_inner(args)
+}
+
+// RUNTIME BUG WORKAROUND: calling tool.register() from inside an imported
+// module makes any later tool.invoke() inside a workflow step re-execute the
+// entry script in a loop. Handlers are exported here and registration happens
+// in src/main.nd, which avoids the bug.
+export fn classify(args) { return classify_handler(args) }
+export fn geo(args) { return geo_handler(args) }
+export fn notify(args) { return notify_handler(args) }
+

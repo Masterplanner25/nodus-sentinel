@@ -1,0 +1,222 @@
+// Sentinel — incident triage and digest orchestrator.
+// Phase 1: `workflow triage`  — ingest -> classify -> {dedupe, stats} -> enrich -> finalize
+// Phase 2: `goal publish_digest` — assemble -> {notify, remediate, gate} -> publish -> report
+import "std:fs" as fs
+import "std:json" as json
+import "std:memory" as mem
+import "std:circuit_breaker" as cb
+import "std:collections" as col
+import "std:hash" as hash
+import "std:tool" as tool
+import "lib/tools" as tools
+import "lib/stream" as stream
+import "lib/publish" as publish
+import "lib/remediate" as remediate
+import "lib/audit" as audit
+
+fs.ensure_dir("out")
+// Tool registration must happen in the entry module (see lib/tools.nd note).
+tool.register({name: "sentinel.classify", description: "Rule-based severity classification", handler: tools.classify, schema: {"message": "string"}})
+tool.register({name: "sentinel.geo", description: "Geo/region enrichment (simulated flaky upstream)", handler: tools.geo, schema: {"host": "string"}})
+tool.register({name: "sentinel.notify", description: "Pager notification (simulated hard outage)", handler: tools.notify, schema: {"id": "string"}})
+print("registered \(len(tool.list_tools(nil))) tools")
+cb.create("sentinel-pager", 3i, 60i)
+
+workflow triage {
+    state alerts = []
+    state classified = []
+    state unique = []
+    state dupes = []
+    state enriched = []
+    state critical = []
+
+    step ingest {
+        audit.log("ingest.start", "data/alerts.json")
+        let raw = fs.read("data/alerts.json")
+        let parsed = json.parse(raw)
+        let valid = []
+        for a in parsed {
+            if (has_key(a, "id") && has_key(a, "message") && has_key(a, "host")) {
+                list_push(valid, a)
+            }
+        }
+        alerts = valid
+        checkpoint "ingested"
+        audit.log("ingest.done", "valid=\(len(valid)) total=\(len(parsed))")
+        return {"total": len(parsed), "valid": len(valid)}
+    }
+
+    step classify after ingest {
+        // BUG WORKAROUND: state vars are invisible inside string interpolation
+        // ("Undefined variable") — compute via a local, then assign to state.
+        let cls = stream.classify_stream(alerts)
+        classified = cls
+        audit.log("classify.done", "count=\(len(cls))")
+        return len(cls)
+    }
+
+    step dedupe after classify {
+        let seen = {"_sentinel": true}
+        let uq = []
+        let dp = []
+        for a in classified {
+            let fp = hash.sha256(a["host"] + "|" + a["message"]).to_hex()
+            if (has_key(seen, fp)) {
+                list_push(dp, a["id"])
+            } else {
+                seen[fp] = true
+                list_push(uq, a)
+            }
+        }
+        unique = uq
+        dupes = dp
+        checkpoint "deduped"
+        audit.log("dedupe.done", "unique=\(len(uq)) dupes=\(len(dp))")
+        return {"unique": len(uq), "dupes": len(dp)}
+    }
+
+    step stats after classify {
+        let counts = {"critical": 0i, "high": 0i, "medium": 0i, "info": 0i}
+        for a in classified {
+            let sev = a["severity"]
+            counts[sev] = counts[sev] + 1i
+        }
+        mem.share("triage", "severity_counts", counts)
+        audit.log("stats.done", "counts=\(counts)")
+        return counts
+    }
+
+    step enrich after dedupe {
+        let out = []
+        for a in unique {
+            let region = tools.enrich_geo({"host": a["host"]})
+            list_push(out, {"id": a["id"], "host": a["host"], "team": a["team"], "message": a["message"], "severity": a["severity"], "region": region})
+        }
+        enriched = out
+        audit.log("enrich.done", "count=\(len(out))")
+        return len(out)
+    }
+
+    step finalize after enrich, stats {
+        let en = enriched
+        let crit = col.filter(en, fn(a) { return a["severity"] == "critical" })
+        critical = crit
+        mem.share("triage", "critical", crit)
+        mem.share("triage", "enriched", en)
+        checkpoint "triaged"
+        audit.log("finalize.done", "critical=\(len(crit)) total=\(len(en))")
+        return {"critical": len(crit), "total": len(en)}
+    }
+}
+
+let plan = plan_workflow(triage)
+print("triage plan: \(plan["levels"])")
+let tr = run_workflow(triage)
+if (type(tr) == "error") {
+    print("triage workflow error: \(tr.message)")
+} else {
+    print("triage failed steps: \(tr["failed"])")
+    print("triage checkpoints: \(len(tr["checkpoints"]))")
+}
+
+goal publish_digest {
+    state digest = {}
+    state gate_attempts = 0i
+    state notify_log = []
+    state breaker = ""
+    state pages = []
+    state remediation = ""
+    state publish_first = {}
+    state publish_replay = {}
+
+    step assemble {
+        let enriched = mem.recall_from("triage", "enriched")
+        let counts = mem.recall_from("triage", "severity_counts")
+        if (enriched == nil) { throw "triage memory namespace is empty — upstream workflow did not finalize" }
+        digest = {"date": "2026-06-10", "counts": counts, "alerts": enriched}
+        audit.log("assemble.done", "alerts=\(len(enriched))")
+        return len(enriched)
+    }
+
+    // NOTE: step-level `with { retries: N }` schedules ASYNC retries — the run
+    // returns "retry_scheduled" and the persisted incomplete run is rehydrated
+    // by re-executing the whole module on a later run_workflow() call. For a
+    // CLI script that is a re-execution storm, so we retry synchronously.
+    step gate after assemble {
+        let st = {"n": 0i, "ok": false, "msg": ""}
+        while (!st["ok"]) {
+            st["n"] = st["n"] + 1i
+            let n = st["n"]
+            try {
+                if (n < 3i) { throw "digest index not yet consistent (attempt \(n))" }
+                st["ok"] = true
+                st["msg"] = "consistent after \(n) attempts"
+            } catch err {
+                audit.log("gate.retry", err.message)
+            }
+        }
+        gate_attempts = st["n"]
+        return st["msg"]
+    }
+
+    step notify after assemble {
+        let crit = mem.recall_from("triage", "critical")
+        let attempts = []
+        let pgs = []
+        for a in crit {
+            let alert_id = a["id"]
+            // cb.call never throws: failures come back as a map {"kind", "message"}.
+            let r = cb.call("sentinel-pager", fn() { return tool.invoke("sentinel.notify", {"id": alert_id}) })
+            if (type(r) == "map" && has_key(r, "kind")) {
+                let why = r["kind"]
+                list_push(attempts, "failed:\(alert_id) (\(why))")
+            } else {
+                list_push(attempts, "sent:\(alert_id)")
+            }
+            list_push(pgs, publish.page_oncall(a["team"]))
+        }
+        let brk = cb.state("sentinel-pager")
+        notify_log = attempts
+        pages = pgs
+        breaker = brk
+        audit.log("notify.done", "breaker=\(brk)")
+        return {"attempts": attempts, "breaker": brk}
+    }
+
+    step remediate after assemble {
+        let crit = mem.recall_from("triage", "critical")
+        let r = remediate.run_remediation(crit)
+        remediation = json.stringify(r)
+        return r
+    }
+
+    step publish after notify, remediate, gate {
+        let snap = workflow_state()
+        publish_first = publish.publish_digest(snap["digest"], "out/digest.json")
+        publish_replay = publish.publish_digest(snap["digest"], "out/digest.json")
+        return {"first": publish_first, "replay": publish_replay}
+    }
+
+    step report after publish {
+        let s = workflow_state()
+        let brk = s["breaker"]
+        audit.log("report.done", "breaker=\(brk)")
+        return "complete"
+    }
+}
+
+let g = run_goal(publish_digest)
+if (type(g) == "error") {
+    print("goal error: \(g.message)")
+} else {
+    print("goal failed steps: \(g["failed"])")
+    let gs = g["state"]
+    if (has_key(g["steps"], "gate")) { print("gate result: \(g["steps"]["gate"])") }
+    print("notify attempts: \(gs["notify_log"])")
+    print("breaker state: \(gs["breaker"])")
+    print("pages (exactly-once per team): \(gs["pages"])")
+    print("remediation: \(gs["remediation"])")
+    print("publish first: \(gs["publish_first"])")
+    print("publish replay: \(gs["publish_replay"])")
+}
+print("audit log written to out/audit.log")

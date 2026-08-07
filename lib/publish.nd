@@ -1,0 +1,34 @@
+// Exactly-once side effects: manual std:effects protocol for the digest write,
+// and the @exactly_once annotation for on-call paging.
+import "std:effects" as fx
+import "std:fs" as fs
+import "std:json" as json
+import "std:hash" as hash
+import "lib/audit" as audit
+
+export fn publish_digest(digest, out_path) {
+    let body = json.stringify(digest)
+    let content_hash = hash.sha256(body).to_hex()
+    let aid = fx.action_id("publish-digest", {"content": content_hash, "path": out_path}, "sentinel")
+    let st = fx.resolve(aid)
+    if (st.done) {
+        audit.log("publish.suppressed", "action=\(aid) already complete")
+        return {"published": false, "reason": "duplicate-suppressed", "action_id": aid}
+    }
+    fx.pending(aid, content_hash)
+    fs.write(out_path, body)
+    fx.complete(aid, "success", {"path": out_path, "hash": content_hash})
+    audit.log("publish.done", "action=\(aid) path=\(out_path)")
+    return {"published": true, "action_id": aid, "hash": content_hash}
+}
+
+// Same team paged twice in one run -> second call's body never executes.
+@exactly_once
+fn page_inner(team) {
+    audit.log("page.sent", "team=\(team)")
+    return "paged:\(team)"
+}
+
+export fn page_oncall(team) {
+    return page_inner(team)
+}

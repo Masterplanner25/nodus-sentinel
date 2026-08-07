@@ -1,0 +1,75 @@
+// Unit tests for Sentinel using std:test.
+import "std:test" as t
+import "std:tool" as tool
+import "std:effects" as fx
+import "std:hash" as hash
+import "lib/tools" as tools
+
+tool.register({name: "sentinel.classify", description: "Rule-based severity classification", handler: tools.classify, schema: {"message": "string"}})
+tool.register({name: "sentinel.geo", description: "Geo/region enrichment (simulated flaky upstream)", handler: tools.geo, schema: {"host": "string"}})
+tool.register({name: "sentinel.notify", description: "Pager notification (simulated hard outage)", handler: tools.notify, schema: {"id": "string"}})
+
+t.suite("sentinel.classify", fn() {
+    t.case("outage is critical", fn() {
+        t.assert_eq(tool.invoke("sentinel.classify", {"message": "Primary database outage detected"}), "critical", nil)
+    })
+    t.case("unreachable is critical", fn() {
+        t.assert_eq(tool.invoke("sentinel.classify", {"message": "Load balancer unreachable from probe"}), "critical", nil)
+    })
+    t.case("failed is high", fn() {
+        t.assert_eq(tool.invoke("sentinel.classify", {"message": "Deploy failed with exit code 1"}), "high", nil)
+    })
+    t.case("slow is medium", fn() {
+        t.assert_eq(tool.invoke("sentinel.classify", {"message": "Response time slow on checkout"}), "medium", nil)
+    })
+    t.case("anything else is info", fn() {
+        t.assert_eq(tool.invoke("sentinel.classify", {"message": "TLS certificate renews in 30 days"}), "info", nil)
+    })
+}, nil)
+
+t.suite("sentinel.effects", fn() {
+    t.case("action_id is stable for identical payloads", fn() {
+        let a = fx.action_id("publish-digest", {"content": "abc"}, "sentinel")
+        let b = fx.action_id("publish-digest", {"content": "abc"}, "sentinel")
+        t.assert_eq(a, b, nil)
+    })
+    t.case("action_id differs across scopes", fn() {
+        let a = fx.action_id("publish-digest", {"content": "abc"}, "scope-a")
+        let b = fx.action_id("publish-digest", {"content": "abc"}, "scope-b")
+        t.assert_neq(a, b, nil)
+    })
+    t.case("resolve-pending-complete lifecycle", fn() {
+        let aid = fx.action_id("test-action", {"n": 1i}, "tests")
+        let pre = fx.resolve(aid)
+        t.assert_eq(pre.done, false, nil)
+        fx.pending(aid, "h1")
+        fx.complete(aid, "success", {"out": "v"})
+        let post = fx.resolve(aid)
+        t.assert_eq(post.done, true, nil)
+        t.assert_eq(post.cached.out, "v", nil)
+    })
+}, nil)
+
+t.suite("sentinel.dedupe", fn() {
+    t.case("fingerprint collides for same host+message", fn() {
+        let f1 = hash.sha256("eu-db-01|Primary database outage detected").to_hex()
+        let f2 = hash.sha256("eu-db-01|Primary database outage detected").to_hex()
+        t.assert_eq(f1, f2, nil)
+    })
+    t.case("fingerprint differs for different hosts", fn() {
+        let f1 = hash.sha256("eu-db-01|msg").to_hex()
+        let f2 = hash.sha256("eu-db-02|msg").to_hex()
+        t.assert_neq(f1, f2, nil)
+    })
+}, nil)
+
+t.suite("sentinel.tools", fn() {
+    t.case("tools are registered with dotted names", fn() {
+        t.assert(tool.has("sentinel.classify"), nil)
+        t.assert(tool.has("sentinel.geo"), nil)
+        t.assert(tool.has("sentinel.notify"), nil)
+    })
+    t.case("notify tool throws", fn() {
+        t.assert_throws(fn() { tool.invoke("sentinel.notify", {"id": "x"}) }, nil)
+    })
+}, nil)

@@ -1,0 +1,18 @@
+# generated at run time
+out/
+.nodus/
+
+# tooling caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# environments
+venv/
+.venv/
+
+# Local copy of the Nodus assistant skill — deliberately not published.
+# It pins whatever version was copied (this one was 4.0.6) and goes stale.
+# Get the current suite from the language repo:
+#   https://github.com/Masterplanner25/Nodus/tree/main/skills
+.claude/

@@ -1,0 +1,15 @@
+[
+  {"id": "a-001", "host": "eu-db-01", "team": "data", "source": "prometheus", "message": "Primary database outage detected"},
+  {"id": "a-002", "host": "us-web-03", "team": "web", "source": "pingdom", "message": "Response time slow on checkout page"},
+  {"id": "a-003", "host": "ap-cache-02", "team": "platform", "source": "datadog", "message": "Cache eviction rate degraded"},
+  {"id": "a-004", "host": "eu-db-01", "team": "data", "source": "grafana", "message": "Primary database outage detected"},
+  {"id": "a-005", "host": "us-api-01", "team": "platform", "source": "sentry", "message": "Deploy failed with exit code 1"},
+  {"id": "a-006", "host": "eu-lb-01", "team": "sre", "source": "prometheus", "message": "Load balancer unreachable from probe"},
+  {"id": "a-007", "host": "us-api-01", "team": "platform", "source": "sentry", "message": "Deploy failed with exit code 1"},
+  {"id": "a-008", "host": "ap-web-09", "team": "web", "source": "pingdom", "message": "TLS certificate renews in 30 days"},
+  {"id": "a-009", "host": "us-worker-12", "team": "data", "source": "datadog", "message": "Job queue error rate above threshold"},
+  {"id": "a-010", "team": "web", "source": "manual", "message": "Malformed alert with no host field"},
+  {"id": "a-011", "host": "eu-api-04", "team": "platform", "source": "sentry"},
+  {"id": "a-012", "host": "ap-db-03", "team": "data", "source": "prometheus", "message": "Replica lag degraded beyond SLO"},
+  {"id": "a-013", "host": "us-db-09", "team": "data", "source": "datadog", "message": "Analytics cluster outage detected"}
+]

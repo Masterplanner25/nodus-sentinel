@@ -1,0 +1,14 @@
+// Identity-stamped audit trail. Every pipeline event lands in out/audit.log
+// tagged with the runtime's execution unit id (and trace id when the host sets one).
+import "std:identity" as identity
+import "std:fs" as fs
+import "std:time" as time
+
+export fn log(event, detail) {
+    let unit = identity.execution_unit_id()
+    let trace = identity.trace_id()
+    let t = time.now()
+    let line = "[\(t.epoch_ms)] unit=\(unit) trace=\(trace) event=\(event) detail=\(detail)"
+    fs.append("out/audit.log", line + "\n")
+    return line
+}

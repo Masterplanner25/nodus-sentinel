@@ -1,0 +1,32 @@
+// Streaming classification stage: a producer coroutine feeds alerts into a
+// channel; two worker coroutines drain it, invoking the classify tool per item.
+import "std:tool" as tool
+
+fn make_worker(ch, results) {
+    return fn() {
+        let item = recv(ch)
+        while (item != nil) {
+            let sev = tool.invoke("sentinel.classify", {"message": item["message"]})
+            list_push(results, {"id": item["id"], "host": item["host"], "team": item["team"], "message": item["message"], "severity": sev})
+            item = recv(ch)
+        }
+    }
+}
+
+export fn classify_stream(alerts) {
+    let ch = channel()
+    let results = []
+    let producer = coroutine(fn() {
+        for a in alerts {
+            send(ch, a)
+        }
+        close(ch)
+    })
+    let w1 = coroutine(make_worker(ch, results))
+    let w2 = coroutine(make_worker(ch, results))
+    spawn(producer)
+    spawn(w1)
+    spawn(w2)
+    run_loop()
+    return results
+}
