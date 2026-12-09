@@ -1,5 +1,8 @@
 # Nodus 4.0.2 — Language Evaluation
 
+> A record of Nodus 4.0.2, June 2026, kept as it was written. Most of these bugs are fixed,
+> and the files and probes it points to are not in this repository.
+
 Evaluator context: autonomous build of a complete project (Sentinel, see
 `ARCHITECTURE_REPORT.md` and `sentinel/`) against `nodus-lang 4.0.2` installed
 fresh from PyPI on Windows 11 / Python 3.11. Bug inventory with repros: `BUGS.md`.

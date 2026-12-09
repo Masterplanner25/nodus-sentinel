@@ -2,19 +2,13 @@
 // critical alerts — one restart task per host, fanned in to a final verify task.
 import "lib/audit" as audit
 
-// LANGUAGE BUG WORKAROUND: `let host = ...` inside a for-loop does not create
-// a fresh binding per iteration — closures created in the loop all capture the
-// final value. A factory function forces a distinct binding per task.
-fn make_restart(host) {
-    return fn() { return "restart:\(host)" }
-}
-
 export fn run_remediation(critical_alerts) {
     let prep = task(fn() { return "preflight-complete" }, nil)
     let tasks = [prep]
     let fixes = []
     for a in critical_alerts {
-        let t = task(make_restart(a["host"]), prep)
+        let host = a["host"]
+        let t = task(fn() { return "restart:\(host)" }, prep)
         list_push(tasks, t)
         list_push(fixes, t)
     }

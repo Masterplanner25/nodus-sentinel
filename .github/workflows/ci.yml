@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  # `test` is the required status check on `master`. Rename the job and the
+  # protection rule has to change with it, or every PR waits forever.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # actions/checkout v4.3.1
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # actions/setup-python v5.6.0
+        with:
+          # The last one listed becomes `python`. 3.11 is the floor: nodus-retry and
+          # nodus-circuit-breaker need it.
+          python-version: |
+            3.13
+            3.12
+            3.11
+
+      # From PyPI, exactly as the README tells a reader to install it. A
+      # nodus-lang release that breaks Sentinel shows up here.
+      - name: Test (3.11, 3.12, 3.13)
+        run: |
+          for v in 3.11 3.12 3.13; do
+            echo "::group::Python $v"
+            python$v -m venv "/tmp/venv-$v"
+            "/tmp/venv-$v/bin/python" -m pip install --quiet -r requirements.txt
+            export PATH="/tmp/venv-$v/bin:$PATH"
+            for f in src/*.nd; do nodus check "$f"; done
+            nodus test
+            bash tests/pipeline.sh
+            echo "::endgroup::"
+          done

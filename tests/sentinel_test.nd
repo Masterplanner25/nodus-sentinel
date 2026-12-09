@@ -3,11 +3,19 @@ import "std:test" as t
 import "std:tool" as tool
 import "std:effects" as fx
 import "std:hash" as hash
+import "std:json" as json
+import "std:fs" as fs
 import "lib/tools" as tools
+import "lib/stream" as stream
+import "lib/publish" as publish
+import "lib/pager" as pager
 
 tool.register({name: "sentinel.classify", description: "Rule-based severity classification", handler: tools.classify, schema: {"message": "string"}})
 tool.register({name: "sentinel.geo", description: "Geo/region enrichment (simulated flaky upstream)", handler: tools.geo, schema: {"host": "string"}})
 tool.register({name: "sentinel.notify", description: "Pager notification (simulated hard outage)", handler: tools.notify, schema: {"id": "string"}})
+
+pager.create_breaker()
+fs.ensure_dir("out")
 
 t.suite("sentinel.classify", fn() {
     t.case("outage is critical", fn() {
@@ -71,5 +79,52 @@ t.suite("sentinel.tools", fn() {
     })
     t.case("notify tool throws", fn() {
         t.assert_throws(fn() { tool.invoke("sentinel.notify", {"id": "x"}) }, nil)
+    })
+}, nil)
+
+fn alert(id, host, message) {
+    return {"id": id, "host": host, "team": "data", "message": message}
+}
+
+t.suite("sentinel.stream", fn() {
+    t.case("every alert comes back classified, through two workers", fn() {
+        let alerts = [alert("a", "h1", "outage"), alert("b", "h2", "slow"), alert("c", "h3", "hello")]
+        let got = {}
+        for r in stream.classify_stream(alerts) {
+            got[r["id"]] = r["severity"]
+        }
+        t.assert_eq(got, {"a": "critical", "b": "medium", "c": "info"}, nil)
+    })
+    t.case("no alerts is not an error", fn() {
+        t.assert_eq(len(stream.classify_stream([])), 0i, nil)
+    })
+    t.case("an alert that cannot be classified fails the stage, naming it", fn() {
+        let message = ""
+        try {
+            stream.classify_stream([alert("a", "h1", "outage"), alert("bad", "h2", 7i)])
+        } catch err {
+            message = err.message
+        }
+        t.assert_contains(message, "bad", nil)
+    })
+}, nil)
+
+t.suite("sentinel.publish", fn() {
+    t.case("publishing the same digest again is suppressed", fn() {
+        let first = publish.publish_digest({"n": 1i}, "out/test-digest.json")
+        let again = publish.publish_digest({"n": 1i}, "out/test-digest.json")
+        t.assert_eq(first["published"], true, nil)
+        t.assert_eq(again["published"], false, nil)
+        t.assert_eq(json.parse(fs.read("out/test-digest.json"))["n"], 1i, nil)
+    })
+}, nil)
+
+t.suite("sentinel.pager", fn() {
+    t.case("a failed page says failed, and an open breaker refuses", fn() {
+        for id in ["p1", "p2", "p3"] {
+            t.assert_contains(pager.notify(id), "failed:\(id)", nil)
+        }
+        t.assert_eq(pager.breaker_state(), "open", nil)
+        t.assert_contains(pager.notify("p4"), "refused:p4", nil)
     })
 }, nil)

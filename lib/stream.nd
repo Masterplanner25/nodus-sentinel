@@ -2,12 +2,20 @@
 // channel; two worker coroutines drain it, invoking the classify tool per item.
 import "std:tool" as tool
 
-fn make_worker(ch, results) {
+// A worker records its failures instead of throwing: a coroutine that fails inside a
+// workflow step ends the whole run without an error (Masterplanner25/Nodus#1190).
+fn make_worker(ch, results, errors) {
     return fn() {
         let item = recv(ch)
         while (item != nil) {
-            let sev = tool.invoke("sentinel.classify", {"message": item["message"]})
-            list_push(results, {"id": item["id"], "host": item["host"], "team": item["team"], "message": item["message"], "severity": sev})
+            try {
+                let sev = tool.invoke("sentinel.classify", {"message": item["message"]})
+                // Arguments that do not fit the schema come back as a value, not a throw.
+                if (type(sev) == "error") { throw sev.message }
+                list_push(results, {"id": item["id"], "host": item["host"], "team": item["team"], "message": item["message"], "severity": sev})
+            } catch err {
+                list_push(errors, "\(item["id"]): \(err.message)")
+            }
             item = recv(ch)
         }
     }
@@ -16,17 +24,22 @@ fn make_worker(ch, results) {
 export fn classify_stream(alerts) {
     let ch = channel()
     let results = []
+    let errors = []
     let producer = coroutine(fn() {
         for a in alerts {
             send(ch, a)
         }
         close(ch)
     })
-    let w1 = coroutine(make_worker(ch, results))
-    let w2 = coroutine(make_worker(ch, results))
     spawn(producer)
-    spawn(w1)
-    spawn(w2)
-    run_loop()
+    let w1 = spawn(coroutine(make_worker(ch, results, errors)))
+    let w2 = spawn(coroutine(make_worker(ch, results, errors)))
+    // Wait for these two workers, not run_loop(): that would run every coroutine the
+    // caller has spawned, so Nodus refuses it outside the program's entry file.
+    wait(w1)
+    wait(w2)
+    if (len(errors) > 0i) {
+        throw "classification failed for \(len(errors)) alert(s): \(errors[0i])"
+    }
     return results
 }

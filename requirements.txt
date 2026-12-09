@@ -1,0 +1,3 @@
+# The floors are the versions this was last run against. No caps.
+nodus-lang[retry]>=6.5.0
+nodus-circuit-breaker>=0.2.0
