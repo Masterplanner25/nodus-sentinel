@@ -4,23 +4,15 @@
 import "std:fs" as fs
 import "std:json" as json
 import "std:memory" as mem
-import "std:circuit_breaker" as cb
 import "std:collections" as col
 import "std:hash" as hash
 import "std:tool" as tool
 import "lib/tools" as tools
 import "lib/stream" as stream
+import "lib/pager" as pager
 import "lib/publish" as publish
 import "lib/remediate" as remediate
 import "lib/audit" as audit
-
-fs.ensure_dir("out")
-// Tool registration must happen in the entry module (see lib/tools.nd note).
-tool.register({name: "sentinel.classify", description: "Rule-based severity classification", handler: tools.classify, schema: {"message": "string"}})
-tool.register({name: "sentinel.geo", description: "Geo/region enrichment (simulated flaky upstream)", handler: tools.geo, schema: {"host": "string"}})
-tool.register({name: "sentinel.notify", description: "Pager notification (simulated hard outage)", handler: tools.notify, schema: {"id": "string"}})
-print("registered \(len(tool.list_tools(nil))) tools")
-cb.create("sentinel-pager", 3i, 60i)
 
 workflow triage {
     state alerts = []
@@ -47,12 +39,9 @@ workflow triage {
     }
 
     step classify after ingest {
-        // BUG WORKAROUND: state vars are invisible inside string interpolation
-        // ("Undefined variable") — compute via a local, then assign to state.
-        let cls = stream.classify_stream(alerts)
-        classified = cls
-        audit.log("classify.done", "count=\(len(cls))")
-        return len(cls)
+        classified = stream.classify_stream(alerts)
+        audit.log("classify.done", "count=\(len(classified))")
+        return len(classified)
     }
 
     step dedupe after classify {
@@ -109,16 +98,6 @@ workflow triage {
     }
 }
 
-let plan = plan_workflow(triage)
-print("triage plan: \(plan["levels"])")
-let tr = run_workflow(triage)
-if (type(tr) == "error") {
-    print("triage workflow error: \(tr.message)")
-} else {
-    print("triage failed steps: \(tr["failed"])")
-    print("triage checkpoints: \(len(tr["checkpoints"]))")
-}
-
 goal publish_digest {
     state digest = {}
     state gate_attempts = 0i
@@ -138,25 +117,21 @@ goal publish_digest {
         return len(enriched)
     }
 
-    // NOTE: step-level `with { retries: N }` schedules ASYNC retries — the run
-    // returns "retry_scheduled" and the persisted incomplete run is rehydrated
-    // by re-executing the whole module on a later run_workflow() call. For a
-    // CLI script that is a re-execution storm, so we retry synchronously.
+    // An eventually-consistent check: the first two attempts fail. The loop is here instead
+    // of `with { retries: 3 }` because `remediate` runs a nested graph beside this step,
+    // and a step that retries meanwhile is lost (Masterplanner25/Nodus#1190).
     step gate after assemble {
-        let st = {"n": 0i, "ok": false, "msg": ""}
-        while (!st["ok"]) {
-            st["n"] = st["n"] + 1i
-            let n = st["n"]
+        let ready = false
+        while (!ready) {
+            gate_attempts = gate_attempts + 1i
             try {
-                if (n < 3i) { throw "digest index not yet consistent (attempt \(n))" }
-                st["ok"] = true
-                st["msg"] = "consistent after \(n) attempts"
+                if (gate_attempts < 3i) { throw "digest index not yet consistent (attempt \(gate_attempts))" }
+                ready = true
             } catch err {
                 audit.log("gate.retry", err.message)
             }
         }
-        gate_attempts = st["n"]
-        return st["msg"]
+        return "consistent after \(gate_attempts) attempts"
     }
 
     step notify after assemble {
@@ -164,18 +139,10 @@ goal publish_digest {
         let attempts = []
         let pgs = []
         for a in crit {
-            let alert_id = a["id"]
-            // cb.call never throws: failures come back as a map {"kind", "message"}.
-            let r = cb.call("sentinel-pager", fn() { return tool.invoke("sentinel.notify", {"id": alert_id}) })
-            if (type(r) == "map" && has_key(r, "kind")) {
-                let why = r["kind"]
-                list_push(attempts, "failed:\(alert_id) (\(why))")
-            } else {
-                list_push(attempts, "sent:\(alert_id)")
-            }
+            list_push(attempts, pager.notify(a["id"]))
             list_push(pgs, publish.page_oncall(a["team"]))
         }
-        let brk = cb.state("sentinel-pager")
+        let brk = pager.breaker_state()
         notify_log = attempts
         pages = pgs
         breaker = brk
@@ -205,18 +172,47 @@ goal publish_digest {
     }
 }
 
-let g = run_goal(publish_digest)
-if (type(g) == "error") {
-    print("goal error: \(g.message)")
-} else {
-    print("goal failed steps: \(g["failed"])")
-    let gs = g["state"]
-    if (has_key(g["steps"], "gate")) { print("gate result: \(g["steps"]["gate"])") }
-    print("notify attempts: \(gs["notify_log"])")
-    print("breaker state: \(gs["breaker"])")
-    print("pages (exactly-once per team): \(gs["pages"])")
-    print("remediation: \(gs["remediation"])")
-    print("publish first: \(gs["publish_first"])")
-    print("publish replay: \(gs["publish_replay"])")
+// The run's result, or an error naming what went wrong. A run can return normally with a
+// step that failed or never ran, so `failed` alone is not enough to look at.
+fn finished(name, r) {
+    if (type(r) == "error") {
+        throw "\(name) failed: \(r.message)"
+    }
+    for step_name in keys(r["statuses"]) {
+        let status = r["statuses"][step_name]
+        if (status != "completed") {
+            throw "\(name) failed: step \(step_name) is \(status)"
+        }
+    }
+    return r
 }
-print("audit log written to out/audit.log")
+
+// In main(), not at the top level: to resume a stored run, Nodus runs the top level again
+// and skips main().
+fn main() {
+    fs.ensure_dir("out")
+    // Here and not in lib/tools.nd: see the note there.
+    tool.register({name: "sentinel.classify", description: "Rule-based severity classification", handler: tools.classify, schema: {"message": "string"}})
+    tool.register({name: "sentinel.geo", description: "Geo/region enrichment (simulated flaky upstream)", handler: tools.geo, schema: {"host": "string"}})
+    tool.register({name: "sentinel.notify", description: "Pager notification (simulated hard outage)", handler: tools.notify, schema: {"id": "string"}})
+    print("registered \(len(tool.list_tools(nil))) tools")
+    pager.create_breaker()
+
+    print("triage plan: \(plan_workflow(triage)["levels"])")
+    let tr = finished("triage", run_workflow(triage))
+    print("triage: \(tr["steps"]["finalize"])")
+    print("triage checkpoints: \(len(tr["checkpoints"]))")
+
+    let g = finished("publish_digest", run_goal(publish_digest))
+    let gs = g["state"]
+    print("gate: \(g["steps"]["gate"])")
+    print("notify attempts: \(gs["notify_log"])")
+    print("breaker: \(gs["breaker"])")
+    print("pages (exactly-once per team): \(gs["pages"])")
+    print("remediation: \(json.parse(gs["remediation"])["tasks"])")
+    print("published: \(gs["publish_first"]["published"])")
+    print("published again: \(gs["publish_replay"]["published"]) (\(gs["publish_replay"]["reason"]))")
+    print("audit log written to out/audit.log")
+}
+
+main()

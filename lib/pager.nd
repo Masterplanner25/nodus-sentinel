@@ -1,0 +1,30 @@
+// Paging through a circuit breaker.
+import "std:circuit_breaker" as cb
+import "std:tool" as tool
+
+export fn create_breaker() {
+    if (!cb.available()) {
+        throw "std:circuit_breaker needs its package: pip install nodus-circuit-breaker"
+    }
+    cb.create("sentinel-pager", 3i, 60i)
+}
+
+export fn breaker_state() {
+    return cb.state("sentinel-pager")
+}
+
+// cb.call returns a failed call's error as a value, so only the "sent" the wrapped call
+// ends with means it was sent. Once the breaker is open, the call is refused instead.
+export fn notify(alert_id) {
+    let outcome = nil
+    try {
+        outcome = cb.call("sentinel-pager", fn() {
+            tool.invoke("sentinel.notify", {"id": alert_id})
+            return "sent"
+        })
+    } catch err {
+        return "refused:\(alert_id) (\(err.message))"
+    }
+    if (outcome == "sent") { return "sent:\(alert_id)" }
+    return "failed:\(alert_id) (\(outcome.message))"
+}

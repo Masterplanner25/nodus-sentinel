@@ -16,3 +16,6 @@ venv/
 # Get the current suite from the language repo:
 #   https://github.com/Masterplanner25/Nodus/tree/main/skills
 .claude/
+
+# local working notes
+Session Handoff Summary.md

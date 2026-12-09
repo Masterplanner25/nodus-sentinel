@@ -1,5 +1,8 @@
 # Nodus 4.0.2 — Bugs found during evaluation
 
+> A record of Nodus 4.0.2, June 2026, kept as it was written. Most of these bugs are fixed,
+> and the files and probes it points to are not in this repository.
+
 All found while building the Sentinel project, against `nodus-lang 4.0.2` installed
 fresh from PyPI (`pip install --no-cache-dir nodus-lang`), Python 3.11.9, Windows 11.
 Minimal repros live in `probes/`.

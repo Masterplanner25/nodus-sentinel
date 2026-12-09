@@ -38,10 +38,9 @@ export fn enrich_geo(args) {
     return geo_retry_inner(args)
 }
 
-// RUNTIME BUG WORKAROUND: calling tool.register() from inside an imported
-// module makes any later tool.invoke() inside a workflow step re-execute the
-// entry script in a loop. Handlers are exported here and registration happens
-// in src/main.nd, which avoids the bug.
+// The handlers are exported, and src/main.nd registers them. A tool registered from an
+// imported file runs the wrong function when a workflow step invokes it
+// (Masterplanner25/Nodus#1191).
 export fn classify(args) { return classify_handler(args) }
 export fn geo(args) { return geo_handler(args) }
 export fn notify(args) { return notify_handler(args) }
