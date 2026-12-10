@@ -26,8 +26,6 @@ broken. `tests/pipeline.sh` deletes `out/` first.
 ## Rules worth knowing first
 
 - **No application Python.** That is the point of the project.
-- **Keep the workflows and the tool registration in `src/main.nd`**, and the other
-  workarounds the README lists, until the Nodus issue each one names is fixed.
 - **Keep the top level of `src/main.nd` to definitions.** Nodus runs it again to resume a
   stored run, and skips `main()`.
 - **Do not run `nodus fmt` on these files.** It strips the blank lines.
