@@ -10,10 +10,7 @@ import "lib/stream" as stream
 import "lib/publish" as publish
 import "lib/pager" as pager
 
-tool.register({name: "sentinel.classify", description: "Rule-based severity classification", handler: tools.classify, schema: {"message": "string"}})
-tool.register({name: "sentinel.geo", description: "Geo/region enrichment (simulated flaky upstream)", handler: tools.geo, schema: {"host": "string"}})
-tool.register({name: "sentinel.notify", description: "Pager notification (simulated hard outage)", handler: tools.notify, schema: {"id": "string"}})
-
+tools.register_all()
 pager.create_breaker()
 fs.ensure_dir("out")
 

@@ -2,8 +2,8 @@
 // channel; two worker coroutines drain it, invoking the classify tool per item.
 import "std:tool" as tool
 
-// A worker records its failures instead of throwing: a coroutine that fails inside a
-// workflow step ends the whole run without an error (Masterplanner25/Nodus#1190).
+// A worker records a failure and goes on to the next alert, so one bad alert does not
+// cost the rest of its queue and every bad one is counted.
 fn make_worker(ch, results, errors) {
     return fn() {
         let item = recv(ch)

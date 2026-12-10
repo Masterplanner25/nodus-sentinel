@@ -21,6 +21,4 @@ this file: the last set was for 4.0.6, and most of it stopped being true.
   passing. Run it.
 - **A workflow can fail without saying so.** Check every step's status, as `finished()` in
   `src/main.nd` does; `failed` can be empty when a step never ran.
-- **The README's three workarounds are for open Nodus bugs.** Check the issue is closed, and
-  the release is out, before removing one.
 - **Keep the top level of `src/main.nd` to definitions.** The work is in `main()`.

@@ -1,3 +1,4 @@
-# The floors are the versions this was last run against. No caps.
-nodus-lang[retry]>=6.5.0
+# The floors are the versions this was last run against, and 6.6.1 is a real one: before
+# it, the pipeline does not run. No caps.
+nodus-lang[retry]>=6.6.1
 nodus-circuit-breaker>=0.2.0

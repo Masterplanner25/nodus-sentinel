@@ -117,19 +117,13 @@ goal publish_digest {
         return len(enriched)
     }
 
-    // An eventually-consistent check: the first two attempts fail. The loop is here instead
-    // of `with { retries: 3 }` because `remediate` runs a nested graph beside this step,
-    // and a step that retries meanwhile is lost (Masterplanner25/Nodus#1190).
-    step gate after assemble {
-        let ready = false
-        while (!ready) {
-            gate_attempts = gate_attempts + 1i
-            try {
-                if (gate_attempts < 3i) { throw "digest index not yet consistent (attempt \(gate_attempts))" }
-                ready = true
-            } catch err {
-                audit.log("gate.retry", err.message)
-            }
+    // An eventually-consistent check: the first two attempts fail. State changes made by a
+    // failed attempt carry into the next one, which is how it counts.
+    step gate after assemble with { retries: 3, retry_delay_ms: 5 } {
+        gate_attempts = gate_attempts + 1i
+        if (gate_attempts < 3i) {
+            audit.log("gate.retry", "attempt=\(gate_attempts)")
+            throw "digest index not yet consistent (attempt \(gate_attempts))"
         }
         return "consistent after \(gate_attempts) attempts"
     }
@@ -191,10 +185,7 @@ fn finished(name, r) {
 // and skips main().
 fn main() {
     fs.ensure_dir("out")
-    // Here and not in lib/tools.nd: see the note there.
-    tool.register({name: "sentinel.classify", description: "Rule-based severity classification", handler: tools.classify, schema: {"message": "string"}})
-    tool.register({name: "sentinel.geo", description: "Geo/region enrichment (simulated flaky upstream)", handler: tools.geo, schema: {"host": "string"}})
-    tool.register({name: "sentinel.notify", description: "Pager notification (simulated hard outage)", handler: tools.notify, schema: {"id": "string"}})
+    tools.register_all()
     print("registered \(len(tool.list_tools(nil))) tools")
     pager.create_breaker()
 

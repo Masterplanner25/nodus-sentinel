@@ -7,7 +7,7 @@ Python.
 
 Built against `nodus-lang 4.0.2` as an independent evaluation; bugs found during
 construction led directly to fixes in v4.0.3–4.0.6. See `history/` for the evaluation
-report and bug inventory of that version. It now runs on nodus-lang 6.5.0.
+report and bug inventory of that version. It now needs nodus-lang 6.6.1 or newer.
 
 ## What it does
 
@@ -36,8 +36,8 @@ ingest ──> classify ──> { dedupe, stats } ──> enrich ──> finaliz
 assemble ──> { gate, notify, remediate } ──> publish ──> report
 ```
 
-- **gate** — synchronous in-step retry loop simulating an eventually-consistent
-  check (succeeds on attempt 3).
+- **gate** — a step with `retries: 3` simulating an eventually-consistent check
+  (succeeds on attempt 3).
 - **notify** — pages through a `std:circuit_breaker` (`lib/pager.nd`) wrapping the hard-down
   `sentinel.notify` tool; the breaker trips `closed -> open` on the third
   failure. On-call paging uses an `@exactly_once` function — the same team is
@@ -86,8 +86,8 @@ makes the run exit 1, naming the step. Outputs land in `out/digest.json` and
 
 | File | Role |
 |---|---|
-| `src/main.nd` | workflow + goal definitions, tool registration, orchestration entry |
-| `lib/tools.nd` | tool handlers (classify rules, flaky geo, dead pager) + `@retry` wrapper |
+| `src/main.nd` | workflow + goal definitions, orchestration entry |
+| `lib/tools.nd` | tool handlers (classify rules, flaky geo, dead pager), their registration, + `@retry` wrapper |
 | `lib/pager.nd` | paging through the circuit breaker |
 | `lib/stream.nd` | producer/consumer coroutines + channel classification stage |
 | `lib/publish.nd` | `std:effects` exactly-once publish + `@exactly_once` paging |
@@ -113,21 +113,7 @@ makes the run exit 1, naming the step. Outputs land in `out/digest.json` and
 | `std:hash` sha256 fingerprinting | `src/main.nd` — dedupe by `host|message` |
 | Dynamic task graph | `lib/remediate.nd` — one `task()` per critical host, wired at runtime |
 | Workflow checkpoints | `src/main.nd` — `checkpoint "ingested"`, `"deduped"`, `"triaged"` |
-| Synchronous in-step retry | `src/main.nd` — gate step, `while (!ok)` with `try/catch` |
-
-## Known workarounds in the code
-
-Three places work around open Nodus bugs, as of 6.5.0:
-
-1. **Tools are registered in `src/main.nd`**, not in `lib/tools.nd` beside their handlers.
-   A tool registered from an imported file runs the wrong function when a workflow step
-   invokes it ([Nodus#1191](https://github.com/Masterplanner25/Nodus/issues/1191)). The
-   workflows themselves are in `src/main.nd` for the same reason.
-2. **The classification workers record a failure instead of throwing.** A coroutine that
-   fails inside a workflow step ends the whole run without an error
-   ([Nodus#1190](https://github.com/Masterplanner25/Nodus/issues/1190)).
-3. **`gate` retries in a loop**, not with `with { retries: 3 }`. A step that retries while
-   another is running a nested graph is lost (also #1190).
+| Step retries | `src/main.nd` — the gate step, `with { retries: 3 }` |
 
 ## Contributing and license
 
